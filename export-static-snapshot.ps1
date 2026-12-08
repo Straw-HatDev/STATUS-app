@@ -156,7 +156,26 @@ foreach ($bk in $bundleMap.Keys) {
         }
     }
 }
-$bundleOut = "window.STATUS_STATIC_FEEDS={" + ($bundleParts -join ",") + "};"
+$bundleBody = "{" + ($bundleParts -join ",") + "}"
+$bundleOut = "window.STATUS_STATIC_FEEDS=$bundleBody;"
 [System.IO.File]::WriteAllText((Join-Path $feedsDir 'feeds-bundle.js'), $bundleOut, $utf8NoBom)
+
+$guardedBundle = "if(!window.STATUS_STATIC_FEEDS){window.STATUS_STATIC_FEEDS=$bundleBody;}"
+[System.IO.File]::WriteAllText((Join-Path $rootDir 'feeds-bundle.js'), $guardedBundle, $utf8NoBom)
+
+$hmPath = Join-Path $rootDir 'heatmaps-data.js'
+if (Test-Path $hmPath) {
+    $hmTxt = [System.IO.File]::ReadAllText($hmPath, [Text.Encoding]::UTF8)
+    $startMarker = '// === EMBEDDED_STATIC_FEEDS_START ==='
+    $endMarker = '// === EMBEDDED_STATIC_FEEDS_END ==='
+    $idxStart = $hmTxt.IndexOf($startMarker)
+    if ($idxStart -ge 0) {
+        $hmTxt = $hmTxt.Substring(0, $idxStart).TrimEnd()
+    } else {
+        $hmTxt = $hmTxt.TrimEnd()
+    }
+    $embeddedBlock = "`r`n`r`n$startMarker`r`n$guardedBundle`r`n$endMarker`r`n"
+    [System.IO.File]::WriteAllText($hmPath, $hmTxt + $embeddedBlock, $utf8NoBom)
+}
 
 Write-Host "NI export complete! Saved $($savedIds.Count) camera snapshots, $((Get-ChildItem $feedsDir -Filter '*.json').Count) JSON files, and feeds-bundle.js." -ForegroundColor Cyan

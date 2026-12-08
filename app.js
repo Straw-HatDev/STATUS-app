@@ -218,7 +218,7 @@ const layers = {
   airquality: L.layerGroup(),
   rivers: L.layerGroup(),
   businesses: makeCluster('cluster-biz', 32),
-  bikes: L.layerGroup(),
+  bikes: makeCluster('cluster-bike', 30),
   trains: L.layerGroup(),
   aircraft: L.layerGroup(),
   roadworks: L.layerGroup(),
@@ -1478,6 +1478,7 @@ function renderMapLayers() {
 
   // 8. Live Bike Activity
   layers.bikes.clearLayers();
+  const bikeMarkers = [];
   (state.data.bikes?.items || []).forEach(st => {
     if (!hasCoords(st)) return;
     const pct = st.activityPct || 0;
@@ -1506,9 +1507,10 @@ function renderMapLayers() {
         ])
       });
     });
-    layers.bikes.addLayer(m);
+    bikeMarkers.push(m);
     heatPoints.push([st.lat, st.lon, Math.max(0.25, pct / 100)]);
   });
+  if (bikeMarkers.length) layers.bikes.addLayers(bikeMarkers);
 
   // 9. Live Trains
   layers.trains.clearLayers();

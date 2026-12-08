@@ -1571,6 +1571,7 @@ input:checked + .blue-tick-box svg {
 .cluster-cam   { background: rgba(14, 165, 233, 0.9); box-shadow: 0 0 0 4px rgba(14, 165, 233, 0.2), 0 4px 16px rgba(0,0,0,0.6); }
 .cluster-biz   { background: rgba(236, 72, 153, 0.9); box-shadow: 0 0 0 4px rgba(236, 72, 153, 0.2), 0 4px 16px rgba(0,0,0,0.6); }
 .cluster-park  { background: rgba(139, 92, 246, 0.9); box-shadow: 0 0 0 4px rgba(139, 92, 246, 0.2), 0 4px 16px rgba(0,0,0,0.6); }
+.cluster-bike  { background: rgba(16, 185, 129, 0.9); box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.22), 0 4px 16px rgba(0,0,0,0.6); }
 
 /* Interactive Map Marker Icons */
 .mk-pin {
