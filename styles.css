@@ -95,6 +95,37 @@ body {
   transform: scale(1.03);
 }
 
+/* Left header group: menu + audio toggle */
+.header-left {
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.audio-toggle-btn {
+  width: 48px;
+  height: 48px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.15s ease;
+}
+
+.audio-toggle-btn:hover {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: #38bdf8;
+  transform: scale(1.03);
+}
+
+.audio-toggle-btn .audio-strike { display: none; }
+.audio-toggle-btn.muted .audio-strike { display: inline; }
+.audio-toggle-btn.muted .audio-wave { opacity: 0.35; }
+
 /* Center Colorful Globe + Bold Yellow Lightning STATUS */
 .brand-logo-btn {
   justify-self: center;

@@ -96,6 +96,7 @@
 
   <!-- Solid Black Top Header -->
   <header class="top-header">
+    <div class="header-left">
     <!-- Top-Left Large Red Square Menu Button & Dropdown -->
     <div class="menu-anchor" id="menuAnchor">
       <button class="menu-trigger-red" id="menuToggleBtn" type="button" aria-expanded="false" aria-controls="menuDropdown" title="Open Menu">
@@ -222,6 +223,17 @@
         </div>
         </div>
       </div>
+    </div>
+
+    <!-- Background Music Toggle (blue strike-through when muted) -->
+    <button class="audio-toggle-btn" id="audioToggleBtn" type="button" aria-pressed="true" title="Mute music">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M11 5L6 9H2v6h4l5 4V5z" fill="#ffffff" />
+        <path class="audio-wave" d="M15.5 8.5a5 5 0 0 1 0 7" />
+        <path class="audio-wave" d="M18.5 5.5a9 9 0 0 1 0 13" />
+        <line class="audio-strike" x1="3" y1="3" x2="21" y2="21" stroke="#38bdf8" stroke-width="3" />
+      </svg>
+    </button>
     </div>
 
     <!-- Center Colorful Green/Blue Globe + Bold Yellow Lightning STATUS -->

@@ -846,7 +846,13 @@ async function refreshAllData(includeSlow = false) {
     }
   }
 
-  await Promise.allSettled(tasks);
+  // Draw markers progressively as each feed lands, and never let one slow/hung
+  // feed hold every marker off the map.
+  tasks.forEach(t => t.then(scheduleMapRender, scheduleMapRender));
+  await Promise.allSettled(tasks.map(t => Promise.race([
+    t,
+    new Promise(resolve => setTimeout(resolve, 20000))
+  ])));
   renderMapLayers();
   renderFeedStatus();
   renderKpis();
@@ -856,6 +862,20 @@ async function refreshAllData(includeSlow = false) {
   }
   const modeTag = state.mode === 'static' ? 'Static + Live' : 'Local Live Proxy';
   setText('lastSyncText', `${modeTag} · ${new Date().toLocaleTimeString()}`);
+}
+
+let mapRenderTimer = null;
+function scheduleMapRender() {
+  if (mapRenderTimer) return;
+  mapRenderTimer = setTimeout(() => {
+    mapRenderTimer = null;
+    try {
+      renderMapLayers();
+      renderKpis();
+    } catch (err) {
+      console.error('Map render failed', err);
+    }
+  }, 120);
 }
 
 function renderFeedStatus() {
@@ -943,10 +963,21 @@ function openMarkerSheet({ title, category = 'LIVE', accent = '#38bdf8', lat, lo
   }
 }
 
+// Only plot items that carry a real, finite lat/lon (a single bad record used to throw
+// "Invalid LatLng" inside Leaflet and abort rendering of every marker after it).
+function hasCoords(o) {
+  if (!o) return false;
+  const lat = Number(o.lat);
+  const lon = Number(o.lon);
+  return Number.isFinite(lat) && Number.isFinite(lon) &&
+    lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 &&
+    !(lat === 0 && lon === 0);
+}
+
 function renderAircraftMarkers() {
   layers.aircraft.clearLayers();
   (state.data.aircraft?.items || []).forEach(ac => {
-    if (ac.onGround) return;
+    if (ac.onGround || !hasCoords(ac)) return;
     const callsign = ac.callsign || ac.icao24 || 'FLIGHT';
     const altText = Number(ac.altFeet || 0).toLocaleString();
     const svg = `<div class="mk-pin mk-plane-white"><svg viewBox="0 0 24 24" width="34" height="34" style="transform:rotate(${ac.heading || 0}deg);">
@@ -993,6 +1024,7 @@ function renderMapLayers() {
   const twni = state.data.twni;
   if (twni) {
     (twni.cameras || []).forEach(cam => {
+      if (!hasCoords(cam)) return;
       const m = L.marker([cam.lat, cam.lon], {
         icon: L.divIcon({
           className: '',
@@ -1019,6 +1051,7 @@ function renderMapLayers() {
     });
 
     (twni.roadworks || []).forEach(rw => {
+      if (!hasCoords(rw)) return;
       const m = L.marker([rw.lat, rw.lon], {
         icon: L.divIcon({
           className: '',
@@ -1047,6 +1080,7 @@ function renderMapLayers() {
     });
 
     (twni.incidents || []).forEach(inc => {
+      if (!hasCoords(inc)) return;
       const m = L.marker([inc.lat, inc.lon], {
         icon: L.divIcon({
           className: '',
@@ -1072,6 +1106,7 @@ function renderMapLayers() {
     });
 
     (twni.journeyTimes || []).forEach(jt => {
+      if (!hasCoords(jt)) return;
       const minsMatch = String(jt.timeMins || '').match(/(\d+)/);
       const pillLabel = minsMatch ? `${minsMatch[1]}m` : 'RT';
       const m = L.marker([jt.lat, jt.lon], {
@@ -1102,6 +1137,7 @@ function renderMapLayers() {
     });
 
     (twni.messageSigns || []).forEach(sg => {
+      if (!hasCoords(sg)) return;
       const m = L.marker([sg.lat, sg.lon], {
         icon: L.divIcon({
           className: '',
@@ -1128,6 +1164,7 @@ function renderMapLayers() {
     });
 
     (twni.weatherStations || []).forEach(ws => {
+      if (!hasCoords(ws)) return;
       const m = L.marker([ws.lat, ws.lon], {
         icon: L.divIcon({
           className: '',
@@ -1155,6 +1192,7 @@ function renderMapLayers() {
   layers.carparks.clearLayers();
   state.carparkMarkersById = {};
   (state.data.carparks?.items || []).forEach(cp => {
+    if (!hasCoords(cp)) return;
     const hasCheckin = Boolean(cp.latestCheckin);
     const isSubway = cp.id === 'subway_spar_moira';
     const accent = isSubway ? '#f43f5e' : (hasCheckin ? '#10b981' : '#a78bfa');
@@ -1209,6 +1247,7 @@ function renderMapLayers() {
   // 4. Live Fuel Forecourts
   layers.fuel.clearLayers();
   (state.data.fuel?.items || []).forEach(st => {
+    if (!hasCoords(st)) return;
     const label = st.e10 ? `${st.e10}p` : (st.b7 ? `${st.b7}p` : 'FUEL');
     const m = L.marker([st.lat, st.lon], {
       icon: L.divIcon({
@@ -1240,6 +1279,7 @@ function renderMapLayers() {
   // 5. Regional Air Quality NO2 Hubs
   layers.airquality.clearLayers();
   (state.data.airquality?.items || []).forEach(aq => {
+    if (!hasCoords(aq)) return;
     const accent = aq.signal === 'ELEVATED' ? '#f43f5e' : '#34d399';
     const m = L.marker([aq.lat, aq.lon], {
       icon: L.divIcon({
@@ -1272,6 +1312,7 @@ function renderMapLayers() {
   // 6. Local Businesses (UK FSA FHRS)
   layers.businesses.clearLayers();
   (state.data.businesses?.items || []).forEach(bz => {
+    if (!hasCoords(bz)) return;
     const m = L.marker([bz.lat, bz.lon], {
       icon: L.divIcon({
         className: '',
@@ -1301,6 +1342,7 @@ function renderMapLayers() {
   // 7. NI River Discharge Gauges
   layers.rivers.clearLayers();
   (state.data.rivers?.items || []).forEach(rv => {
+    if (!hasCoords(rv)) return;
     const accent = rv.status === 'ELEVATED' ? '#f59e0b' : '#06b6d4';
     const m = L.marker([rv.lat, rv.lon], {
       icon: L.divIcon({
@@ -1333,6 +1375,7 @@ function renderMapLayers() {
   // 8. Live Bike Activity
   layers.bikes.clearLayers();
   (state.data.bikes?.items || []).forEach(st => {
+    if (!hasCoords(st)) return;
     const pct = st.activityPct || 0;
     const accent = pct >= 65 ? '#f59e0b' : '#10b981';
     const m = L.marker([st.lat, st.lon], {
@@ -1366,6 +1409,7 @@ function renderMapLayers() {
   // 9. Live Trains
   layers.trains.clearLayers();
   (state.data.trains?.items || []).forEach(tr => {
+    if (!hasCoords(tr)) return;
     const m = L.marker([tr.lat, tr.lon], {
       icon: L.divIcon({
         className: '',
@@ -1406,7 +1450,7 @@ function renderMapLayers() {
   const cniItems = state.data.cni?.items || [];
   cniItems.forEach(item => {
     const sec = CNI_SECTOR_BY_ID[item.sector];
-    if (!sec) return;
+    if (!sec || !hasCoords(item)) return;
     sectorCounts[sec.id] = (sectorCounts[sec.id] || 0) + 1;
     const grp = layers.cniSectors[sec.id];
     if (!grp) return;
@@ -1461,13 +1505,15 @@ function renderMapLayers() {
   if (rv?.host && rv?.radarPath) {
     const radarUrl = `${rv.host}${rv.radarPath}/256/{z}/{x}/{y}/2/1_1.png`;
     if (layers.radar && map.hasLayer(layers.radar)) map.removeLayer(layers.radar);
-    layers.radar = L.tileLayer(radarUrl, { opacity: 0.45, maxZoom: 18, zIndex: 450 });
+    // RainViewer only serves tiles up to zoom 7; deeper requests return a
+    // "Zoom Level Not Supported" image, so upscale z7 tiles instead.
+    layers.radar = L.tileLayer(radarUrl, { opacity: 0.45, maxNativeZoom: 7, maxZoom: 18, zIndex: 450 });
     if (isLayerChecked('radar')) layers.radar.addTo(map);
   }
   if (rv?.host && rv?.satPath) {
     const satUrl = `${rv.host}${rv.satPath}/256/{z}/{x}/{y}/0/0_0.png`;
     if (layers.satIr && map.hasLayer(layers.satIr)) map.removeLayer(layers.satIr);
-    layers.satIr = L.tileLayer(satUrl, { opacity: 0.28, maxZoom: 18, zIndex: 440 });
+    layers.satIr = L.tileLayer(satUrl, { opacity: 0.28, maxNativeZoom: 7, maxZoom: 18, zIndex: 440 });
     if (isLayerChecked('satIr')) layers.satIr.addTo(map);
   }
   if (!layers.gibs) {
@@ -3694,7 +3740,7 @@ function startChillMusic() {
 
   const master = ctx.createGain();
   master.gain.setValueAtTime(0.0001, ctx.currentTime);
-  master.gain.linearRampToValueAtTime(0.24, ctx.currentTime + 2.2);
+  master.gain.linearRampToValueAtTime(0.08, ctx.currentTime + 2.2);
 
   const masterLp = ctx.createBiquadFilter();
   masterLp.type = 'lowpass';
@@ -4172,7 +4218,6 @@ function runSplashSequence(isReplay = false) {
     } else if (elapsed <= 4000) {
       if (!strikeTriggered) {
         strikeTriggered = true;
-        playLightningAudio();
         updateSpinCounter(13);
         loader.classList.remove('strike-active');
         void loader.offsetWidth;
@@ -4285,10 +4330,38 @@ if (replaySplashBtn) {
 }
 
 const bgMusicToggle = document.getElementById('bgMusicToggle');
+const audioToggleBtn = document.getElementById('audioToggleBtn');
+
+function syncAudioToggleBtn() {
+  if (!audioToggleBtn) return;
+  audioToggleBtn.classList.toggle('muted', !bgMusicEnabled);
+  audioToggleBtn.setAttribute('aria-pressed', bgMusicEnabled ? 'true' : 'false');
+  audioToggleBtn.title = bgMusicEnabled ? 'Mute music' : 'Play music';
+}
+
+if (audioToggleBtn) {
+  audioToggleBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (bgMusicToggle) {
+      bgMusicToggle.checked = !bgMusicToggle.checked;
+      bgMusicToggle.dispatchEvent(new Event('change'));
+    } else {
+      bgMusicEnabled = !bgMusicEnabled;
+      if (bgMusicEnabled) {
+        if (splashFinished) { unlockSplashAudio(); startChillMusic(); }
+      } else {
+        stopChillMusic(false);
+      }
+      syncAudioToggleBtn();
+    }
+  });
+}
+
 if (bgMusicToggle) {
   bgMusicEnabled = bgMusicToggle.checked;
   bgMusicToggle.addEventListener('change', () => {
     bgMusicEnabled = bgMusicToggle.checked;
+    syncAudioToggleBtn();
     if (bgMusicEnabled) {
       if (splashFinished) {
         unlockSplashAudio();
@@ -4299,6 +4372,7 @@ if (bgMusicToggle) {
     }
   });
 }
+syncAudioToggleBtn();
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
