@@ -86,11 +86,45 @@ function Get-UnixMs {
     return [long](([DateTime]::UtcNow - [DateTime]'1970-01-01T00:00:00Z').TotalMilliseconds)
 }
 
+function Read-StaticFeedFallback {
+    param([string]$FileName)
+    if ([string]::IsNullOrWhiteSpace($FileName)) { return $null }
+    $path = Join-Path $script:RootDir "data\feeds\$FileName"
+    if (-not (Test-Path $path -PathType Leaf)) { return $null }
+    try {
+        $raw = [System.IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+        return ($raw | ConvertFrom-Json)
+    } catch {
+        return $null
+    }
+}
+
+function Test-FeedPayloadEmpty {
+    param(
+        [object]$Val,
+        [string]$FallbackFile
+    )
+    if ($null -eq $Val) { return $true }
+    if ($Val.PSObject.Properties['ok'] -and $Val.ok -eq $false) { return $true }
+    if ($FallbackFile -eq 'trains.json') { return $false }
+    if ($Val.PSObject.Properties['items']) {
+        $cnt = @($Val.items).Count
+        if ($cnt -eq 0) { return $true }
+    }
+    if ($FallbackFile -eq 'twni.json') {
+        $total = @($Val.cameras).Count + @($Val.roadworks).Count + @($Val.journeyTimes).Count + @($Val.messageSigns).Count + @($Val.weatherStations).Count
+        if ($total -eq 0) { return $true }
+    }
+    return $false
+}
+
 function Get-CachedValue {
     param(
         [string]$Key,
         [int]$TtlSeconds,
-        [scriptblock]$Fetcher
+        [scriptblock]$Fetcher,
+        [string]$FallbackFile = $null
     )
     $now = [DateTime]::UtcNow
     if ($script:Cache.ContainsKey($Key)) {
@@ -101,6 +135,22 @@ function Get-CachedValue {
     }
     try {
         $val = & $Fetcher
+        if ($FallbackFile -and (Test-FeedPayloadEmpty -Val $val -FallbackFile $FallbackFile)) {
+            if ($script:Cache.ContainsKey($Key)) {
+                $stale = $script:Cache[$Key].Value
+                $stale | Add-Member -NotePropertyName 'stale' -NotePropertyValue $true -Force
+                return $stale
+            }
+            $fb = Read-StaticFeedFallback -FileName $FallbackFile
+            if ($null -ne $fb) {
+                $fb | Add-Member -NotePropertyName 'stale' -NotePropertyValue $true -Force
+                $script:Cache[$Key] = @{
+                    Timestamp = $now.AddSeconds(-[Math]::Max(0, $TtlSeconds - 60))
+                    Value     = $fb
+                }
+                return $fb
+            }
+        }
         if ($null -ne $val -and $val.ok) {
             $script:Cache[$Key] = @{
                 Timestamp = $now
@@ -111,9 +161,21 @@ function Get-CachedValue {
     } catch {
         if ($script:Cache.ContainsKey($Key)) {
             $stale = $script:Cache[$Key].Value
-            $stale.stale = $true
-            $stale.warning = $_.Exception.Message
+            $stale | Add-Member -NotePropertyName 'stale' -NotePropertyValue $true -Force
+            $stale | Add-Member -NotePropertyName 'warning' -NotePropertyValue $_.Exception.Message -Force
             return $stale
+        }
+        if ($FallbackFile) {
+            $fb = Read-StaticFeedFallback -FileName $FallbackFile
+            if ($null -ne $fb) {
+                $fb | Add-Member -NotePropertyName 'stale' -NotePropertyValue $true -Force
+                $fb | Add-Member -NotePropertyName 'warning' -NotePropertyValue $_.Exception.Message -Force
+                $script:Cache[$Key] = @{
+                    Timestamp = $now.AddSeconds(-[Math]::Max(0, $TtlSeconds - 60))
+                    Value     = $fb
+                }
+                return $fb
+            }
         }
         throw
     }
@@ -180,7 +242,7 @@ function Ensure-TwniSession {
 }
 
 function Get-TwniAllData {
-    return Get-CachedValue -Key 'twni_all' -TtlSeconds 90 -Fetcher {
+    return Get-CachedValue -Key 'twni_all' -TtlSeconds 90 -FallbackFile 'twni.json' -Fetcher {
         $attempt = 0
         $resp = $null
         while ($attempt -lt 2) {
@@ -485,7 +547,7 @@ function Get-DccCamerasData {
 }
 
 function Get-BikesData {
-    return Get-CachedValue -Key 'bikes' -TtlSeconds 60 -Fetcher {
+    return Get-CachedValue -Key 'bikes' -TtlSeconds 60 -FallbackFile 'bikes.json' -Fetcher {
         $items = New-List
 
         try {
@@ -535,7 +597,7 @@ function Get-BikesData {
 }
 
 function Get-TrainsData {
-    return Get-CachedValue -Key 'trains' -TtlSeconds 30 -Fetcher {
+    return Get-CachedValue -Key 'trains' -TtlSeconds 30 -FallbackFile 'trains.json' -Fetcher {
         $xmlText = Invoke-WebText -Url 'https://api.irishrail.ie/realtime/realtime.asmx/getCurrentTrainsXML' -TimeoutSec 15
         [xml]$doc = $xmlText
         $items = New-List
@@ -568,7 +630,7 @@ function Get-TrainsData {
 }
 
 function Get-AircraftData {
-    return Get-CachedValue -Key 'aircraft' -TtlSeconds 15 -Fetcher {
+    return Get-CachedValue -Key 'aircraft' -TtlSeconds 15 -FallbackFile 'aircraft.json' -Fetcher {
         $items = New-List
         $feedSource = 'ADS-B Live Airspace (250nm around NI)'
         $adsbUrls = @(
@@ -688,12 +750,12 @@ function Read-CheckinsList {
 }
 
 function Get-StaticCarparksBase {
-    return Get-CachedValue -Key 'carparks_base' -TtlSeconds 3600 -Fetcher {
+    return Get-CachedValue -Key 'carparks_base' -TtlSeconds 3600 -FallbackFile 'carparks.json' -Fetcher {
         $items = New-List
 
         # 1. Official Lisburn & Castlereagh Car Parks CSV (OpenDataNI)
         try {
-            $csvRaw = Invoke-WebText -Url 'https://admin.opendatani.gov.uk/dataset/e6967748-d541-4b4a-a761-678173d65841/resource/4bd2ec56-ebe3-4cd8-b4e0-00c63038fa2e/download/lisburn-car-park-dataset.csv' -TimeoutSec 15
+            $csvRaw = Invoke-WebText -Url 'https://admin.opendatani.gov.uk/dataset/e6967748-d541-4b4a-a761-678173d65841/resource/4bd2ec56-ebe3-4cd8-b4e0-00c63038fa2e/download/lisburn-car-park-dataset.csv' -TimeoutSec 8
             $cleanLines = New-List
             foreach ($line in ($csvRaw -split "`r?`n")) {
                 $trimmed = $line.Trim()
@@ -732,7 +794,7 @@ function Get-StaticCarparksBase {
 
         # 2. Greater Belfast Park & Ride CSV (OpenDataNI)
         try {
-            $prRaw = Invoke-WebText -Url 'https://admin.opendatani.gov.uk/dataset/19b3af85-fcbf-47c2-9ea8-8fee5edc7920/resource/e598b774-ce25-40ac-9b7f-72578028a09e/download/greater-belfast-area-park-and-ride-sites.csv' -TimeoutSec 15
+            $prRaw = Invoke-WebText -Url 'https://admin.opendatani.gov.uk/dataset/19b3af85-fcbf-47c2-9ea8-8fee5edc7920/resource/e598b774-ce25-40ac-9b7f-72578028a09e/download/greater-belfast-area-park-and-ride-sites.csv' -TimeoutSec 8
             $prRows = $prRaw | ConvertFrom-Csv
             $prIdx = 0
             foreach ($r in @($prRows)) {
@@ -768,7 +830,7 @@ function Get-StaticCarparksBase {
 
         # 3. Causeway Coast & Glens (CCGBC) Off-Street Car Parks GeoJSON
         try {
-            $cc = Invoke-WebJson -Url 'https://services.arcgis.com/kNPftFdcdm7bfDuO/arcgis/rest/services/CCGBC_Off_Street_Car_Parking/FeatureServer/0/query?where=1%3D1&outFields=*&f=geojson' -TimeoutSec 15
+            $cc = Invoke-WebJson -Url 'https://services.arcgis.com/kNPftFdcdm7bfDuO/arcgis/rest/services/CCGBC_Off_Street_Car_Parking/FeatureServer/0/query?where=1%3D1&outFields=*&f=geojson' -TimeoutSec 8
             foreach ($f in @($cc.features)) {
                 $p = $f.properties
                 $lat = 0.0; $lon = 0.0
@@ -799,7 +861,7 @@ function Get-StaticCarparksBase {
 
         # 4. Ards & North Down (ANDBC) Car Parks CSV
         try {
-            $andRaw = Invoke-WebText -Url 'https://admin.opendatani.gov.uk/dataset/6afdefba-4264-49bd-9665-a3ec7d4a38ef/resource/88fd1593-a18f-41a2-853e-1ae1bd788285/download/car-park-information.csv' -TimeoutSec 15
+            $andRaw = Invoke-WebText -Url 'https://admin.opendatani.gov.uk/dataset/6afdefba-4264-49bd-9665-a3ec7d4a38ef/resource/88fd1593-a18f-41a2-853e-1ae1bd788285/download/car-park-information.csv' -TimeoutSec 8
             $andRows = $andRaw | ConvertFrom-Csv
             $andIdx = 0
             foreach ($r in @($andRows)) {
@@ -832,7 +894,7 @@ function Get-StaticCarparksBase {
 
         # 5. Antrim & Newtownabbey (ANBC) Car Parks CSV (strip "Lat " / "Lon ")
         try {
-            $anRaw = Invoke-WebText -Url 'https://admin.opendatani.gov.uk/dataset/7bf20465-6858-4dbb-951f-6cfc8507f77c/resource/6b93fe65-bdad-4bc7-8c77-a9004bd79607/download/anbccarparking.csv' -TimeoutSec 15
+            $anRaw = Invoke-WebText -Url 'https://admin.opendatani.gov.uk/dataset/7bf20465-6858-4dbb-951f-6cfc8507f77c/resource/6b93fe65-bdad-4bc7-8c77-a9004bd79607/download/anbccarparking.csv' -TimeoutSec 8
             $anRows = $anRaw | ConvertFrom-Csv
             $anIdx = 0
             foreach ($r in @($anRows)) {
@@ -867,7 +929,7 @@ function Get-StaticCarparksBase {
 
         # 6. Mid Ulster Council Car Parks CSV
         try {
-            $muRaw = Invoke-WebText -Url 'https://admin.opendatani.gov.uk/dataset/e70eba74-febe-45fd-a14e-844904d25fe4/resource/e3c3a532-c2d2-492c-91f8-61cdf553eea1/download/midulstercarparksopendata1.csv' -TimeoutSec 15
+            $muRaw = Invoke-WebText -Url 'https://admin.opendatani.gov.uk/dataset/e70eba74-febe-45fd-a14e-844904d25fe4/resource/e3c3a532-c2d2-492c-91f8-61cdf553eea1/download/midulstercarparksopendata1.csv' -TimeoutSec 8
             $muRows = $muRaw | ConvertFrom-Csv
             $muIdx = 0
             foreach ($r in @($muRows)) {
@@ -938,7 +1000,7 @@ function Get-StaticCarparksBase {
         }
 
         return [PSCustomObject]@{
-            ok        = $true
+            ok        = ($items.Count -gt $curated.Count)
             source    = 'OpenDataNI (6 Council Registries) & Local POIs'
             fetchedAt = Get-UtcIsoNow
             count     = $items.Count
@@ -1022,7 +1084,7 @@ function Get-TiiCountersData {
 }
 
 function Get-WeatherData {
-    return Get-CachedValue -Key 'weather' -TtlSeconds 300 -Fetcher {
+    return Get-CachedValue -Key 'weather' -TtlSeconds 300 -FallbackFile 'weather.json' -Fetcher {
         $zoneKeys = @('lisburn', 'maghaberry', 'belfast', 'subway')
         $zones = @{}
         try {
@@ -1085,7 +1147,7 @@ function Get-WeatherData {
 # === NEW ANALYTICS & LIVE REGIONAL FEEDS ===
 
 function Get-MarketsData {
-    return Get-CachedValue -Key 'markets' -TtlSeconds 900 -Fetcher {
+    return Get-CachedValue -Key 'markets' -TtlSeconds 900 -FallbackFile 'markets.json' -Fetcher {
         $tickers = @(
             @{ symbol='TSCO.L'; name='Tesco'; sector='Supermarkets & Fuel'; localPresence='Lisburn (Bentrim Rd), Belfast, Craigavon, Banbridge'; lat=54.5142; lon=-6.0402 },
             @{ symbol='SBRY.L'; name="Sainsbury's"; sector='Supermarkets & Fuel'; localPresence='Sprucefield Lisburn, Belfast, Craigavon, Dungannon'; lat=54.4963; lon=-6.0598 },
@@ -1108,7 +1170,7 @@ function Get-MarketsData {
         foreach ($tk in $tickers) {
             try {
                 $url = "https://query1.finance.yahoo.com/v8/finance/chart/$($tk.symbol)?range=2y&interval=1mo"
-                $data = Invoke-WebJson -Url $url -TimeoutSec 12
+                $data = Invoke-WebJson -Url $url -TimeoutSec 6
                 $res = $data.chart.result[0]
                 $meta = $res.meta
                 $timestamps = @($res.timestamp)
@@ -1203,7 +1265,7 @@ function Get-MarketsData {
 }
 
 function Get-FuelData {
-    return Get-CachedValue -Key 'fuel' -TtlSeconds 900 -Fetcher {
+    return Get-CachedValue -Key 'fuel' -TtlSeconds 900 -FallbackFile 'fuel.json' -Fetcher {
         $sources = @(
             @{ name='Asda';  url='https://storelocator.asda.com/fuel_prices_data.json' },
             @{ name='Tesco'; url='https://www.tesco.com/fuel_prices/fuel_prices_data.json' },
@@ -1300,7 +1362,7 @@ function Get-FuelData {
 }
 
 function Get-BusinessesData {
-    return Get-CachedValue -Key 'businesses' -TtlSeconds 3600 -Fetcher {
+    return Get-CachedValue -Key 'businesses' -TtlSeconds 3600 -FallbackFile 'businesses.json' -Fetcher {
         $queries = @(
             @{ lat=54.5060; lon=-6.1865; radius=2; zone='maghaberry' },
             @{ lat=54.4950; lon=-6.2093; radius=2; zone='subway' },
@@ -1367,7 +1429,7 @@ function Get-BusinessesData {
 }
 
 function Get-RiversData {
-    return Get-CachedValue -Key 'rivers' -TtlSeconds 900 -Fetcher {
+    return Get-CachedValue -Key 'rivers' -TtlSeconds 900 -FallbackFile 'rivers.json' -Fetcher {
         $rivers = @(
             @{ id='lagan_lisburn';     name='River Lagan (Lisburn)';       lat=54.5162; lon=-6.0580 },
             @{ id='lagan_belfast';     name='River Lagan (Belfast)';       lat=54.5973; lon=-5.9301 },
@@ -1418,7 +1480,7 @@ function Get-RiversData {
 }
 
 function Get-NiWeatherData {
-    return Get-CachedValue -Key 'niweather' -TtlSeconds 300 -Fetcher {
+    return Get-CachedValue -Key 'niweather' -TtlSeconds 300 -FallbackFile 'niweather.json' -Fetcher {
         $towns = @(
             @{ id='maghaberry'; name='Maghaberry'; lat=54.5060; lon=-6.1865 },
             @{ id='subway';     name='Moira / Subway'; lat=54.4950; lon=-6.2093 },
@@ -1466,7 +1528,7 @@ function Get-NiWeatherData {
 }
 
 function Get-AirQualityData {
-    return Get-CachedValue -Key 'airquality' -TtlSeconds 900 -Fetcher {
+    return Get-CachedValue -Key 'airquality' -TtlSeconds 900 -FallbackFile 'airquality.json' -Fetcher {
         $hubs = @(
             @{ id='maghaberry';  name='Maghaberry'; lat=54.5060; lon=-6.1865 },
             @{ id='subway';      name='Subway / Moira'; lat=54.4950; lon=-6.2093 },
@@ -1565,7 +1627,7 @@ function Get-AirQualityData {
 }
 
 function Get-GridData {
-    return Get-CachedValue -Key 'grid' -TtlSeconds 600 -Fetcher {
+    return Get-CachedValue -Key 'grid' -TtlSeconds 600 -FallbackFile 'grid.json' -Fetcher {
         $gen = Invoke-WebJson -Url 'https://api.carbonintensity.org.uk/generation' -TimeoutSec 12
         $int = Invoke-WebJson -Url 'https://api.carbonintensity.org.uk/intensity' -TimeoutSec 12
 

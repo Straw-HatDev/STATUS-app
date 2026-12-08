@@ -127,4 +127,36 @@ $manifest = [PSCustomObject]@{
 $manifestJson = $manifest | ConvertTo-Json -Depth 4 -Compress
 [System.IO.File]::WriteAllText((Join-Path $feedsDir 'cams_manifest.json'), $manifestJson, $utf8NoBom)
 
-Write-Host "NI export complete! Saved $($savedIds.Count) camera snapshots and $((Get-ChildItem $feedsDir -Filter '*.json').Count) JSON files." -ForegroundColor Cyan
+# Build combined JS bundle so static/file:// mode also loads all feeds without CORS blocks
+$bundleMap = [ordered]@{
+    'twni'         = 'twni.json'
+    'camsManifest' = 'cams_manifest.json'
+    'bikes'        = 'bikes.json'
+    'trains'       = 'trains.json'
+    'aircraft'     = 'aircraft.json'
+    'carparks'     = 'carparks.json'
+    'weather'      = 'weather.json'
+    'markets'      = 'markets.json'
+    'fuel'         = 'fuel.json'
+    'businesses'   = 'businesses.json'
+    'rivers'       = 'rivers.json'
+    'niweather'    = 'niweather.json'
+    'airquality'   = 'airquality.json'
+    'grid'         = 'grid.json'
+    'cni'          = 'cni.json'
+}
+$bundleParts = New-Object 'System.Collections.Generic.List[string]'
+foreach ($bk in $bundleMap.Keys) {
+    $bp = Join-Path $feedsDir $bundleMap[$bk]
+    if (Test-Path $bp) {
+        $braw = [System.IO.File]::ReadAllText($bp, [Text.Encoding]::UTF8).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($braw)) {
+            $bsafe = $braw.Replace('</', '<\/')
+            $bundleParts.Add("`"$bk`":$bsafe")
+        }
+    }
+}
+$bundleOut = "window.STATUS_STATIC_FEEDS={" + ($bundleParts -join ",") + "};"
+[System.IO.File]::WriteAllText((Join-Path $feedsDir 'feeds-bundle.js'), $bundleOut, $utf8NoBom)
+
+Write-Host "NI export complete! Saved $($savedIds.Count) camera snapshots, $((Get-ChildItem $feedsDir -Filter '*.json').Count) JSON files, and feeds-bundle.js." -ForegroundColor Cyan

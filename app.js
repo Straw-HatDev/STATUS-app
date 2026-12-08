@@ -452,7 +452,89 @@ function mergeLocalCheckinsIntoCarparks(cpData) {
   return cpData;
 }
 
-async function fetchJsonSafe(url, key) {
+const STATIC_FEED_KEYS = [
+  ['twni', 'TWNI'],
+  ['camsManifest', 'CAMS'],
+  ['bikes', 'BIKES'],
+  ['trains', 'RAIL'],
+  ['aircraft', 'ADSB'],
+  ['carparks', 'PARKS'],
+  ['weather', 'WX'],
+  ['markets', 'MKTS'],
+  ['fuel', 'FUEL'],
+  ['businesses', 'FSA'],
+  ['rivers', 'RIV'],
+  ['niweather', 'NIWX'],
+  ['airquality', 'AQ'],
+  ['grid', 'GRID'],
+  ['cni', 'CNI']
+];
+
+function hasFeedPayload(dataKey, data) {
+  if (!data || data.ok === false) return false;
+  if (dataKey === 'twni') {
+    const total = (data.cameras?.length || 0) +
+      (data.roadworks?.length || 0) +
+      (data.journeyTimes?.length || 0) +
+      (data.messageSigns?.length || 0) +
+      (data.weatherStations?.length || 0);
+    return total > 0;
+  }
+  if (['carparks', 'fuel', 'businesses', 'cni', 'bikes', 'airquality', 'rivers', 'niweather', 'markets', 'aircraft'].includes(dataKey)) {
+    return Array.isArray(data.items) && data.items.length > 0;
+  }
+  return true;
+}
+
+function applyFeedData(dataKey, statusKey, incoming) {
+  if (!incoming || incoming.ok === false) return false;
+  const hasPayload = hasFeedPayload(dataKey, incoming);
+  if (!hasPayload && state.data[dataKey] && hasFeedPayload(dataKey, state.data[dataKey])) {
+    return false;
+  }
+  state.data[dataKey] = dataKey === 'carparks'
+    ? mergeLocalCheckinsIntoCarparks({ ...incoming })
+    : incoming;
+  state.feedStatus[statusKey] = true;
+  return true;
+}
+
+function seedFromStaticBundle() {
+  const bundle = window.STATUS_STATIC_FEEDS;
+  if (!bundle || typeof bundle !== 'object') return false;
+  let seededAny = false;
+  STATIC_FEED_KEYS.forEach(([dataKey, statusKey]) => {
+    if (!state.data[dataKey] && bundle[dataKey]) {
+      const entry = bundle[dataKey];
+      state.data[dataKey] = dataKey === 'carparks'
+        ? mergeLocalCheckinsIntoCarparks({ ...entry })
+        : entry;
+      state.feedStatus[statusKey] = entry.ok !== false;
+      seededAny = true;
+    }
+  });
+  if (seededAny) {
+    try {
+      renderMapLayers();
+      renderFeedStatus();
+      renderKpis();
+    } catch (err) {
+      console.error('Static seed render failed', err);
+    }
+  }
+  return seededAny;
+}
+
+async function fetchJsonSafe(url, key, fallbackBundleKey = null) {
+  const fallback = fallbackBundleKey ? window.STATUS_STATIC_FEEDS?.[fallbackBundleKey] : null;
+  if (window.location.protocol === 'file:' && url.startsWith('./')) {
+    if (fallback) {
+      state.feedStatus[key] = fallback.ok !== false;
+      return fallback;
+    }
+    state.feedStatus[key] = false;
+    return null;
+  }
   try {
     const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -460,6 +542,10 @@ async function fetchJsonSafe(url, key) {
     state.feedStatus[key] = json && json.ok !== false;
     return json;
   } catch {
+    if (fallback) {
+      state.feedStatus[key] = fallback.ok !== false;
+      return fallback;
+    }
     state.feedStatus[key] = false;
     return null;
   }
@@ -507,7 +593,7 @@ async function fetchWeatherDirect() {
     state.feedStatus.WX = true;
     return out;
   } catch {
-    return fetchJsonSafe('./data/feeds/weather.json', 'WX');
+    return fetchJsonSafe('./data/feeds/weather.json', 'WX', 'weather');
   }
 }
 
@@ -576,7 +662,7 @@ async function fetchAirQualityDirect() {
     state.feedStatus.AQ = items.length > 0;
     return { ok: items.length > 0, source: 'Open-Meteo Air Quality (Live Browser)', fetchedAt: new Date().toISOString(), count: items.length, items };
   } catch {
-    return fetchJsonSafe('./data/feeds/airquality.json', 'AQ');
+    return fetchJsonSafe('./data/feeds/airquality.json', 'AQ', 'airquality');
   }
 }
 
@@ -611,7 +697,7 @@ async function fetchGridDirect() {
       generationMix: mix
     };
   } catch {
-    return fetchJsonSafe('./data/feeds/grid.json', 'GRID');
+    return fetchJsonSafe('./data/feeds/grid.json', 'GRID', 'grid');
   }
 }
 
@@ -646,7 +732,7 @@ async function fetchBelfastBikesDirect() {
     state.feedStatus.BIKES = liveBelfast.length > 0;
     return { ok: liveBelfast.length > 0, source: 'Belfast Bikes GBFS (Live)', fetchedAt: new Date().toISOString(), count: liveBelfast.length, items: liveBelfast };
   } catch {
-    return fetchJsonSafe('./data/feeds/bikes.json', 'BIKES');
+    return fetchJsonSafe('./data/feeds/bikes.json', 'BIKES', 'bikes');
   }
 }
 
@@ -687,7 +773,7 @@ async function fetchRiversDirect() {
     state.feedStatus.RIV = items.length > 0;
     return { ok: items.length > 0, source: 'Open-Meteo Flood API (NI Rivers Live)', fetchedAt: new Date().toISOString(), count: items.length, items };
   } catch {
-    return fetchJsonSafe('./data/feeds/rivers.json', 'RIV');
+    return fetchJsonSafe('./data/feeds/rivers.json', 'RIV', 'rivers');
   }
 }
 
@@ -727,7 +813,7 @@ async function fetchNiWeatherDirect() {
     state.feedStatus.NIWX = items.length > 0;
     return { ok: items.length > 0, source: 'Open-Meteo NI Towns (Live)', fetchedAt: new Date().toISOString(), count: items.length, items };
   } catch {
-    return fetchJsonSafe('./data/feeds/niweather.json', 'NIWX');
+    return fetchJsonSafe('./data/feeds/niweather.json', 'NIWX', 'niweather');
   }
 }
 
@@ -768,7 +854,7 @@ async function fetchAircraftDirect() {
       return { ok: true, source: 'OpenSky Network ADS-B (Live Browser)', fetchedAt: new Date().toISOString(), count: items.length, items };
     }
   } catch {}
-  return fetchJsonSafe('./data/feeds/aircraft.json', 'ADSB');
+  return fetchJsonSafe('./data/feeds/aircraft.json', 'ADSB', 'aircraft');
 }
 
 async function resolveCameraPreview(camId) {
@@ -796,53 +882,55 @@ async function resolveCameraPreview(camId) {
 }
 
 async function refreshAllData(includeSlow = false) {
+  if (!state.data.twni && !state.data.cni) {
+    seedFromStaticBundle();
+  }
   const mode = await detectMode();
   const tasks = [];
+  let deferredMarkets = false;
 
   if (mode === 'server') {
     tasks.push(
-      fetchJsonSafe('/api/twni/all', 'TWNI').then(d => { if (d) state.data.twni = d; }),
-      fetchJsonSafe('/api/bikes', 'BIKES').then(d => { if (d) state.data.bikes = d; }),
-      fetchJsonSafe('/api/trains', 'RAIL').then(d => { if (d) state.data.trains = d; }),
-      fetchJsonSafe('/api/aircraft', 'ADSB').then(d => { if (d) state.data.aircraft = d; }),
-      fetchJsonSafe('/api/carparks', 'PARKS').then(d => { if (d) state.data.carparks = d; }),
-      fetchJsonSafe('/api/weather', 'WX').then(d => { if (d) state.data.weather = d; }),
-      fetchJsonSafe('/api/airquality', 'AQ').then(d => { if (d) state.data.airquality = d; }),
-      fetchJsonSafe('/api/grid', 'GRID').then(d => { if (d) state.data.grid = d; }),
-      fetchJsonSafe('/api/rivers', 'RIV').then(d => { if (d) state.data.rivers = d; }),
-      fetchJsonSafe('/api/niweather', 'NIWX').then(d => { if (d) state.data.niweather = d; })
+      fetchJsonSafe('/api/cni', 'CNI', 'cni').then(d => applyFeedData('cni', 'CNI', d)),
+      fetchJsonSafe('/api/twni/all', 'TWNI', 'twni').then(d => applyFeedData('twni', 'TWNI', d)),
+      fetchJsonSafe('/api/carparks', 'PARKS', 'carparks').then(d => applyFeedData('carparks', 'PARKS', d)),
+      fetchJsonSafe('/api/fuel', 'FUEL', 'fuel').then(d => applyFeedData('fuel', 'FUEL', d)),
+      fetchJsonSafe('/api/businesses', 'FSA', 'businesses').then(d => applyFeedData('businesses', 'FSA', d)),
+      fetchJsonSafe('/api/bikes', 'BIKES', 'bikes').then(d => applyFeedData('bikes', 'BIKES', d)),
+      fetchJsonSafe('/api/aircraft', 'ADSB', 'aircraft').then(d => applyFeedData('aircraft', 'ADSB', d)),
+      fetchJsonSafe('/api/airquality', 'AQ', 'airquality').then(d => applyFeedData('airquality', 'AQ', d)),
+      fetchJsonSafe('/api/rivers', 'RIV', 'rivers').then(d => applyFeedData('rivers', 'RIV', d)),
+      fetchJsonSafe('/api/weather', 'WX', 'weather').then(d => applyFeedData('weather', 'WX', d)),
+      fetchJsonSafe('/api/niweather', 'NIWX', 'niweather').then(d => applyFeedData('niweather', 'NIWX', d)),
+      fetchJsonSafe('/api/trains', 'RAIL', 'trains').then(d => applyFeedData('trains', 'RAIL', d)),
+      fetchJsonSafe('/api/grid', 'GRID', 'grid').then(d => applyFeedData('grid', 'GRID', d))
     );
     if (includeSlow || !state.data.markets) {
-      tasks.push(
-        fetchJsonSafe('/api/markets', 'MKTS').then(d => { if (d) state.data.markets = d; }),
-        fetchJsonSafe('/api/fuel', 'FUEL').then(d => { if (d) state.data.fuel = d; }),
-        fetchJsonSafe('/api/businesses', 'FSA').then(d => { if (d) state.data.businesses = d; }),
-        fetchJsonSafe('/api/cni', 'CNI').then(d => { if (d) state.data.cni = d; })
-      );
+      deferredMarkets = true;
     }
   } else {
     tasks.push(
-      fetchWeatherDirect().then(d => { if (d) state.data.weather = d; }),
-      fetchAirQualityDirect().then(d => { if (d) state.data.airquality = d; }),
-      fetchGridDirect().then(d => { if (d) state.data.grid = d; }),
-      fetchBelfastBikesDirect().then(d => { if (d) state.data.bikes = d; }),
-      fetchRiversDirect().then(d => { if (d) state.data.rivers = d; }),
-      fetchNiWeatherDirect().then(d => { if (d) state.data.niweather = d; }),
-      fetchAircraftDirect().then(d => { if (d) state.data.aircraft = d; })
+      fetchWeatherDirect().then(d => applyFeedData('weather', 'WX', d)),
+      fetchAirQualityDirect().then(d => applyFeedData('airquality', 'AQ', d)),
+      fetchGridDirect().then(d => applyFeedData('grid', 'GRID', d)),
+      fetchBelfastBikesDirect().then(d => applyFeedData('bikes', 'BIKES', d)),
+      fetchRiversDirect().then(d => applyFeedData('rivers', 'RIV', d)),
+      fetchNiWeatherDirect().then(d => applyFeedData('niweather', 'NIWX', d)),
+      fetchAircraftDirect().then(d => applyFeedData('aircraft', 'ADSB', d))
     );
-    if (includeSlow || !state.data.twni) {
+    if (window.location.protocol !== 'file:' && (includeSlow || !state.data.twni)) {
       tasks.push(
-        fetchJsonSafe('./data/feeds/twni.json', 'TWNI').then(d => { if (d) state.data.twni = d; }),
-        fetchJsonSafe('./data/feeds/cams_manifest.json', 'CAMS').then(d => { if (d) state.data.camsManifest = d; }),
-        fetchJsonSafe('./data/feeds/trains.json', 'RAIL').then(d => { if (d) state.data.trains = d; }),
-        fetchJsonSafe('./data/feeds/carparks.json', 'PARKS').then(d => { if (d) state.data.carparks = mergeLocalCheckinsIntoCarparks(d); }),
-        fetchJsonSafe('./data/feeds/markets.json', 'MKTS').then(d => { if (d) state.data.markets = d; }),
-        fetchJsonSafe('./data/feeds/fuel.json', 'FUEL').then(d => { if (d) state.data.fuel = d; }),
-        fetchJsonSafe('./data/feeds/businesses.json', 'FSA').then(d => { if (d) state.data.businesses = d; }),
-        fetchJsonSafe('./data/feeds/cni.json', 'CNI').then(d => { if (d) state.data.cni = d; })
+        fetchJsonSafe('./data/feeds/twni.json', 'TWNI', 'twni').then(d => applyFeedData('twni', 'TWNI', d)),
+        fetchJsonSafe('./data/feeds/cams_manifest.json', 'CAMS', 'camsManifest').then(d => applyFeedData('camsManifest', 'CAMS', d)),
+        fetchJsonSafe('./data/feeds/trains.json', 'RAIL', 'trains').then(d => applyFeedData('trains', 'RAIL', d)),
+        fetchJsonSafe('./data/feeds/carparks.json', 'PARKS', 'carparks').then(d => applyFeedData('carparks', 'PARKS', d)),
+        fetchJsonSafe('./data/feeds/markets.json', 'MKTS', 'markets').then(d => applyFeedData('markets', 'MKTS', d)),
+        fetchJsonSafe('./data/feeds/fuel.json', 'FUEL', 'fuel').then(d => applyFeedData('fuel', 'FUEL', d)),
+        fetchJsonSafe('./data/feeds/businesses.json', 'FSA', 'businesses').then(d => applyFeedData('businesses', 'FSA', d)),
+        fetchJsonSafe('./data/feeds/cni.json', 'CNI', 'cni').then(d => applyFeedData('cni', 'CNI', d))
       );
     } else if (state.data.carparks) {
-      state.data.carparks = mergeLocalCheckinsIntoCarparks(state.data.carparks);
+      state.data.carparks = mergeLocalCheckinsIntoCarparks({ ...state.data.carparks });
     }
   }
 
@@ -862,6 +950,16 @@ async function refreshAllData(includeSlow = false) {
   }
   const modeTag = state.mode === 'static' ? 'Static + Live' : 'Local Live Proxy';
   setText('lastSyncText', `${modeTag} · ${new Date().toLocaleTimeString()}`);
+
+  if (deferredMarkets) {
+    fetchJsonSafe('/api/markets', 'MKTS', 'markets').then(d => {
+      if (applyFeedData('markets', 'MKTS', d)) {
+        renderFeedStatus();
+        renderKpis();
+        if (state.activeView === 'markets') renderAnalyticsView('markets');
+      }
+    });
+  }
 }
 
 let mapRenderTimer = null;
@@ -1023,6 +1121,7 @@ function renderMapLayers() {
 
   const twni = state.data.twni;
   if (twni) {
+    const camMarkers = [];
     (twni.cameras || []).forEach(cam => {
       if (!hasCoords(cam)) return;
       const m = L.marker([cam.lat, cam.lon], {
@@ -1046,9 +1145,10 @@ function renderMapLayers() {
           heroHtml: `<div class="hero-cam-box js-open-cam" data-cam-id="${escapeHtml(cam.id)}" data-cam-name="${escapeHtml(cam.name)}" data-lat="${cam.lat}" data-lon="${cam.lon}"><img id="heroCamImg" alt="${escapeHtml(cam.name)}" /></div>`
         });
       });
-      layers.cameras.addLayer(m);
+      camMarkers.push(m);
       heatPoints.push([cam.lat, cam.lon, 0.25]);
     });
+    if (camMarkers.length) layers.cameras.addLayers(camMarkers);
 
     (twni.roadworks || []).forEach(rw => {
       if (!hasCoords(rw)) return;
@@ -1191,6 +1291,7 @@ function renderMapLayers() {
   // 2. Car Parks & Forecourts (6 NI Council Registries + Local POIs)
   layers.carparks.clearLayers();
   state.carparkMarkersById = {};
+  const cpMarkers = [];
   (state.data.carparks?.items || []).forEach(cp => {
     if (!hasCoords(cp)) return;
     const hasCheckin = Boolean(cp.latestCheckin);
@@ -1234,7 +1335,7 @@ function renderMapLayers() {
       });
       m.bindTooltip(`${escapeHtml(cp.name)}${cp.totalSpaces ? ` · ${cp.totalSpaces} bays` : ''}`, { direction: 'top', offset: [0, -14], className: 'status-tooltip' });
       m.on('click', openCpSheet);
-      layers.carparks.addLayer(m);
+      cpMarkers.push(m);
       state.carparkMarkersById[cp.id] = m;
     }
 
@@ -1243,6 +1344,7 @@ function renderMapLayers() {
       : Math.min(0.65, 0.25 + (cp.totalSpaces || 50) / 3000);
     heatPoints.push([cp.lat, cp.lon, cpWeight]);
   });
+  if (cpMarkers.length) layers.carparks.addLayers(cpMarkers);
 
   // 4. Live Fuel Forecourts
   layers.fuel.clearLayers();
@@ -1311,6 +1413,7 @@ function renderMapLayers() {
 
   // 6. Local Businesses (UK FSA FHRS)
   layers.businesses.clearLayers();
+  const bizMarkers = [];
   (state.data.businesses?.items || []).forEach(bz => {
     if (!hasCoords(bz)) return;
     const m = L.marker([bz.lat, bz.lon], {
@@ -1336,8 +1439,9 @@ function renderMapLayers() {
         ])
       });
     });
-    layers.businesses.addLayer(m);
+    bizMarkers.push(m);
   });
+  if (bizMarkers.length) layers.businesses.addLayers(bizMarkers);
 
   // 7. NI River Discharge Gauges
   layers.rivers.clearLayers();
@@ -1492,13 +1596,29 @@ function renderMapLayers() {
     setText(`cniCount_${s.id}`, `${sectorCounts[s.id] || 0}`);
   });
 
-  // 12. Dynamic Heatmap
-  if (layers.heatmap && map.hasLayer(layers.heatmap)) map.removeLayer(layers.heatmap);
-  layers.heatmap = L.heatLayer(heatPoints, {
-    radius: 26, blur: 20, maxZoom: 13,
-    gradient: { 0.2: '#0ea5e9', 0.5: '#10b981', 0.75: '#f59e0b', 1.0: '#f43f5e' }
+  // Enrich main activity heatmap with FSA businesses, air-quality hubs, and CNI transport/emergency/energy/health sites
+  (state.data.businesses?.items || []).forEach(bz => {
+    if (hasCoords(bz)) heatPoints.push([bz.lat, bz.lon, 0.18]);
   });
-  if (isLayerChecked('heatmap')) layers.heatmap.addTo(map);
+  (state.data.airquality?.items || []).forEach(aq => {
+    if (hasCoords(aq)) heatPoints.push([aq.lat, aq.lon, aq.signal === 'ELEVATED' ? 0.75 : 0.35]);
+  });
+  cniItems.forEach(item => {
+    if (hasCoords(item) && ['transport', 'emergency_services', 'energy', 'health'].includes(item.sector)) {
+      heatPoints.push([item.lat, item.lon, 0.38]);
+    }
+  });
+
+  // 12. Dynamic Heatmap
+  try {
+    if (layers.heatmap && map.hasLayer(layers.heatmap)) map.removeLayer(layers.heatmap);
+    if (typeof L.heatLayer === 'function') {
+      layers.heatmap = L.heatLayer(heatPoints, getHeatLayerOptions('activity'));
+      if (isLayerChecked('heatmap')) layers.heatmap.addTo(map);
+    }
+  } catch (err) {
+    console.warn('Heatmap render skipped', err);
+  }
 
   // 13. Live Radar, IR Sat, NASA GIBS
   const rv = state.data.weather?.rainviewer;
@@ -1524,118 +1644,318 @@ function renderMapLayers() {
     if (isLayerChecked('gibs')) layers.gibs.addTo(map);
   }
 
-  rebuildSpecialHeatmaps();
+  try {
+    rebuildSpecialHeatmaps();
+  } catch (err) {
+    console.warn('Special heatmap render skipped', err);
+  }
 }
 
 // === SPECIALIZED HEAT MAPS (HOMES, NON-GPS PHONES, WEALTH, SIZE-WEIGHTED BUSINESSES) ===
 
-function expandHeatNodes(nodes, weightGetter) {
+const LOUGH_NEAGH_POLYGON = [
+  [54.736, -6.480], [54.742, -6.340], [54.715, -6.262], [54.635, -6.246],
+  [54.540, -6.280], [54.502, -6.370], [54.518, -6.505], [54.605, -6.545],
+  [54.685, -6.535]
+];
+
+function isPointInPoly(lat, lon, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1];
+    const xj = poly[j][0], yj = poly[j][1];
+    const intersect = ((yi > lon) !== (yj > lon)) && (lat < (xj - xi) * (lon - yi) / ((yj - yi) || 1e-9) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function isValidLandHeatPoint(lat, lon) {
+  return isInNorthernIreland(lat, lon) && !isPointInPoly(lat, lon, LOUGH_NEAGH_POLYGON);
+}
+
+function hash01(a, b) {
+  const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+function expandHeatNodes(nodes, weightGetter, detailRings = 2) {
   const pts = [];
-  (nodes || []).forEach(n => {
+  (nodes || []).forEach((n, idx) => {
     const lat = n[0];
     const lon = n[1];
-    const w = Math.max(0.08, Math.min(1.0, weightGetter(n)));
-    const spread = n[n.length - 1] || 0.014;
-    pts.push([lat, lon, w]);
-    for (let k = 0; k < 6; k++) {
-      const ang = (k / 6) * Math.PI * 2 + (lat * 13);
-      const rLat = Math.sin(ang) * spread;
-      const rLon = Math.cos(ang) * spread * 1.45;
-      pts.push([lat + rLat, lon + rLon, w * 0.62]);
+    const w = Math.max(0.06, Math.min(1.0, weightGetter(n)));
+    const spread = n[n.length - 1] || 0.009;
+    const lonScale = 1 / Math.max(0.35, Math.cos(lat * Math.PI / 180));
+
+    if (isInNorthernIreland(lat, lon)) {
+      pts.push([lat, lon, w]);
+    }
+
+    // Inner Gaussian ring (6 samples at ~0.36 * spread)
+    const innerCount = 6;
+    for (let k = 0; k < innerCount; k++) {
+      const jit = (hash01(idx * 17 + k, lat) - 0.5) * 0.28;
+      const ang = (k / innerCount) * Math.PI * 2 + (lat * 11) + jit * 0.4;
+      const r = spread * (0.36 * (1 + jit));
+      const pLat = lat + Math.sin(ang) * r;
+      const pLon = lon + Math.cos(ang) * r * lonScale;
+      if (isValidLandHeatPoint(pLat, pLon)) {
+        pts.push([pLat, pLon, w * 0.78]);
+      }
+    }
+
+    // Outer Gaussian ring (12 samples at ~0.74 * spread) for smooth contour falloff
+    if (detailRings >= 2) {
+      const outerCount = 12;
+      for (let k = 0; k < outerCount; k++) {
+        const jit = (hash01(idx * 31 + k, lon) - 0.5) * 0.28;
+        const ang = (k / outerCount) * Math.PI * 2 + (lon * 17) + jit * 0.35;
+        const r = spread * (0.74 * (1 + jit));
+        const pLat = lat + Math.sin(ang) * r;
+        const pLon = lon + Math.cos(ang) * r * lonScale;
+        if (isValidLandHeatPoint(pLat, pLon)) {
+          pts.push([pLat, pLon, w * 0.42]);
+        }
+      }
     }
   });
   return pts;
 }
 
+function expandHeatCorridor(corridors, weightMult, stepDeg = 0.018) {
+  const pts = [];
+  (corridors || []).forEach((cor, cIdx) => {
+    const poly = cor.pts || [];
+    const baseW = Math.max(0.08, Math.min(1.0, (cor.weight || 0.5) * weightMult));
+    for (let i = 0; i < poly.length - 1; i++) {
+      const [lat1, lon1] = poly[i];
+      const [lat2, lon2] = poly[i + 1];
+      const dLat = lat2 - lat1;
+      const dLon = lon2 - lon1;
+      const segLen = Math.hypot(dLat, dLon);
+      const steps = Math.max(1, Math.ceil(segLen / stepDeg));
+      const lonScale = 1 / Math.max(0.35, Math.cos(((lat1 + lat2) * 0.5) * Math.PI / 180));
+      const nLen = Math.max(1e-6, segLen);
+      const perpLat = (-dLon / nLen) * 0.0028;
+      const perpLon = (dLat / nLen) * 0.0028 * lonScale;
+
+      for (let s = 0; s <= steps; s++) {
+        if (i > 0 && s === 0) continue;
+        const t = s / steps;
+        const pLat = lat1 + dLat * t;
+        const pLon = lon1 + dLon * t;
+        if (isValidLandHeatPoint(pLat, pLon)) {
+          pts.push([pLat, pLon, baseW]);
+        }
+        // Subtle lateral lane shoulder samples for continuous motorway width
+        if ((s + cIdx) % 2 === 0) {
+          if (isValidLandHeatPoint(pLat + perpLat, pLon + perpLon)) {
+            pts.push([pLat + perpLat, pLon + perpLon, baseW * 0.52]);
+          }
+          if (isValidLandHeatPoint(pLat - perpLat, pLon - perpLon)) {
+            pts.push([pLat - perpLat, pLon - perpLon, baseW * 0.52]);
+          }
+        }
+      }
+    }
+  });
+  return pts;
+}
+
+function getDiurnalPhoneProfile() {
+  const now = new Date();
+  const h = now.getHours() + now.getMinutes() / 60;
+  const dow = now.getDay();
+  const isWeekend = dow === 0 || dow === 6;
+
+  let dayW = 0.22;
+  let eveW = 0.25;
+  let nightW = 0.25;
+  let commuteW = 0.18;
+  let homeW = 0.45;
+  let regimeLabel = 'Overnight Residential';
+
+  if (h >= 7 && h < 9.5) {
+    const t = (h - 7) / 2.5;
+    dayW = 0.42 + 0.45 * t;
+    eveW = 0.18;
+    nightW = 0.28 * (1 - t);
+    commuteW = isWeekend ? 0.38 : 0.96;
+    homeW = 0.56 - 0.24 * t;
+    regimeLabel = isWeekend ? 'Weekend Morning' : 'Morning Commute';
+  } else if (h >= 9.5 && h < 16.5) {
+    dayW = isWeekend ? 0.82 : 0.96;
+    eveW = isWeekend ? 0.34 : 0.22;
+    nightW = 0.08;
+    commuteW = isWeekend ? 0.58 : 0.52;
+    homeW = isWeekend ? 0.38 : 0.24;
+    regimeLabel = isWeekend ? 'Weekend Daytime' : 'Daytime Peak';
+  } else if (h >= 16.5 && h < 19) {
+    const t = (h - 16.5) / 2.5;
+    dayW = 0.72 * (1 - 0.55 * t);
+    eveW = 0.55 + 0.35 * t;
+    nightW = 0.12;
+    commuteW = isWeekend ? 0.55 : 0.94;
+    homeW = 0.32 + 0.26 * t;
+    regimeLabel = isWeekend ? 'Weekend Late Afternoon' : 'Evening Commute';
+  } else if (h >= 19 && h < 23) {
+    const t = (h - 19) / 4;
+    dayW = 0.18 * (1 - 0.5 * t);
+    eveW = 0.88 - 0.38 * t;
+    nightW = 0.28 + 0.36 * t;
+    commuteW = 0.34 * (1 - 0.5 * t);
+    homeW = 0.56 + 0.22 * t;
+    regimeLabel = 'Evening Leisure';
+  } else {
+    dayW = 0.10;
+    eveW = 0.16;
+    nightW = 0.86;
+    commuteW = 0.12;
+    homeW = 0.80;
+    regimeLabel = 'Overnight Residential';
+  }
+
+  return { dayW, eveW, nightW, commuteW, homeW, regimeLabel };
+}
+
+const specialHeatMeta = {
+  homes: { label: 'Homes', count: 0, sub: 'NI Dwelling Density' },
+  phones: { label: 'Phones', count: 0, sub: 'Non-GPS Telemetry' },
+  wealth: { label: 'Wealth', count: 0, sub: 'Property Affluence' },
+  business: { label: 'Business', count: 0, sub: 'Size-Weighted Commerce' }
+};
+
 function buildSpecialHeatmapPoints(kind) {
   const hd = window.STATUS_HEAT_DATA || {};
 
   if (kind === 'homes') {
-    return expandHeatNodes(hd.homes, n => n[2]);
+    const pts = expandHeatNodes(hd.homes, n => n[2], 2);
+    specialHeatMeta.homes.count = pts.length;
+    specialHeatMeta.homes.sub = `${(hd.homes || []).length} NI wards`;
+    return pts;
   }
 
   if (kind === 'wealth') {
-    return expandHeatNodes(hd.wealth, n => n[2]);
+    const pts = expandHeatNodes(hd.wealth, n => n[2], 2);
+    specialHeatMeta.wealth.count = pts.length;
+    specialHeatMeta.wealth.sub = `${(hd.wealth || []).length} prime corridors`;
+    return pts;
   }
 
   if (kind === 'phones') {
-    // Non-GPS multi-proxy mobile device density model
-    const hr = new Date().getHours();
-    const isDay = hr >= 8 && hr < 19;
+    const p = getDiurnalPhoneProfile();
     const pts = [];
 
-    // 1. Cellular/commercial footfall hubs (day/night commute weight)
-    pts.push(...expandHeatNodes(hd.phoneHubs, n => isDay ? n[2] : n[3]));
+    // 1. 3-phase diurnal cellular/footfall hubs
+    pts.push(...expandHeatNodes(hd.phoneHubs, n => n[2] * p.dayW + n[3] * p.eveW + n[4] * p.nightW, 2));
 
-    // 2. Residential homes carry more resting phones overnight
-    pts.push(...expandHeatNodes(hd.homes, n => n[2] * (isDay ? 0.28 : 0.68)));
+    // 2. Motorway & A-road commuter ribbons
+    pts.push(...expandHeatCorridor(hd.corridors, 0.35 + p.commuteW * 0.50, 0.018));
 
-    // 3. CNI Telecommunications masts & exchanges (cell-tower association proxy)
+    // 3. Residential homes (resting phones peak overnight)
+    pts.push(...expandHeatNodes(hd.homes, n => n[2] * p.homeW, 1));
+
+    // 4. CNI communications, transport & health sites (masts, stations, hospitals)
+    const cniPhoneNodes = [];
     (state.data.cni?.items || []).forEach(item => {
+      if (!hasCoords(item)) return;
       if (item.sector === 'communications') {
-        pts.push([item.lat, item.lon, 0.72]);
+        cniPhoneNodes.push([item.lat, item.lon, 0.68, 0.006]);
+      } else if (item.sector === 'transport') {
+        cniPhoneNodes.push([item.lat, item.lon, 0.48 + 0.34 * p.commuteW, 0.005]);
+      } else if (item.sector === 'health') {
+        cniPhoneNodes.push([item.lat, item.lon, 0.64, 0.005]);
       }
     });
+    pts.push(...expandHeatNodes(cniPhoneNodes, n => n[2], 1));
 
-    // 4. Live non-GPS activity telemetry (bikes, busy car parks, rail, air-quality hubs, high-street footfall)
+    // 5. Live non-GPS activity telemetry (bikes, car parks, trains, TWNI traffic/journeys, AQ, all FSA shops)
     (state.data.bikes?.items || []).forEach(b => {
-      pts.push([b.lat, b.lon, Math.min(0.85, 0.28 + ((b.activityPct || 0) / 100) * 0.55)]);
+      if (!hasCoords(b)) return;
+      pts.push([b.lat, b.lon, Math.min(0.88, 0.24 + ((b.activityPct || 0) / 100) * 0.62)]);
     });
     (state.data.carparks?.items || []).forEach(cp => {
-      let w = 0.24;
+      if (!hasCoords(cp)) return;
+      let w = Math.min(0.62, 0.18 + Math.sqrt(Math.max(10, cp.totalSpaces || 30)) * 0.012);
       if (cp.latestCheckin) {
         const s = cp.latestCheckin.status;
-        w = s === 'Full' ? 0.85 : (s === 'Busy' ? 0.70 : (s === 'Moderate' ? 0.45 : 0.25));
-      } else if (cp.totalSpaces >= 200) {
-        w = 0.42;
+        w = s === 'Full' ? 0.90 : (s === 'Busy' ? 0.74 : (s === 'Moderate' ? 0.48 : 0.24));
       }
-      pts.push([cp.lat, cp.lon, w]);
+      pts.push([cp.lat, cp.lon, w * (0.55 + 0.45 * (p.dayW + p.eveW * 0.6))]);
     });
     (state.data.trains?.items || []).forEach(tr => {
-      pts.push([tr.lat, tr.lon, 0.68]);
+      if (hasCoords(tr)) pts.push([tr.lat, tr.lon, 0.72]);
+    });
+    (state.data.twni?.cameras || []).forEach(cam => {
+      if (hasCoords(cam)) pts.push([cam.lat, cam.lon, 0.22 + 0.36 * p.commuteW]);
+    });
+    (state.data.twni?.journeyTimes || []).forEach(jt => {
+      if (hasCoords(jt)) pts.push([jt.lat, jt.lon, 0.34 + 0.42 * p.commuteW]);
     });
     (state.data.airquality?.items || []).forEach(aq => {
-      pts.push([aq.lat, aq.lon, aq.signal === 'ELEVATED' ? 0.65 : 0.35]);
+      if (hasCoords(aq)) pts.push([aq.lat, aq.lon, aq.signal === 'ELEVATED' ? 0.66 : 0.32]);
     });
-    (state.data.businesses?.items || []).slice(0, 160).forEach(b => {
-      pts.push([b.lat, b.lon, 0.22]);
+    (state.data.businesses?.items || []).forEach(b => {
+      if (hasCoords(b)) pts.push([b.lat, b.lon, 0.16 + 0.20 * (p.dayW * 0.7 + p.eveW * 0.5)]);
     });
 
+    specialHeatMeta.phones.count = pts.length;
+    specialHeatMeta.phones.sub = p.regimeLabel;
     return pts;
   }
 
   if (kind === 'business') {
-    // Enterprise size-weighted commercial heat (larger enterprise / facility = hotter)
     const pts = [];
-    pts.push(...expandHeatNodes(hd.megaBusinesses, n => n[2]));
+    pts.push(...expandHeatNodes(hd.megaBusinesses, n => n[2], 2));
 
+    // All FSA businesses weighted by 4-tier enterprise size
     (state.data.businesses?.items || []).forEach(b => {
+      if (!hasCoords(b)) return;
       const name = String(b.name || '').toLowerCase();
       const type = String(b.type || '').toLowerCase();
-      let weight = 0.20;
+      let weight = 0.22;
 
-      if (/tesco|asda|sainsbury|lidl|aldi|marks\s*&?\s*spencer|m&s|ikea|b&q|dunelm|boots|next|argos|currys|smyths|costco|almac|randox|wrightbus|caterpillar|seagate|norbrook|terex|moy park|hospital|hotel/.test(name) ||
-          /supermarket|hypermarket|manufacturer|distributor|hotel|hospital/.test(type)) {
-        weight = 0.86;
-      } else if (/spar|eurospar|centra|mace|vivo|maxol|bp|esso|texaco|applegreen|mcdonald|kfc|subway|greggs|nando|starbucks|costa|tim hortons|jd\s|sports direct|home bargains|b&m|farmfoods|iceland/.test(name) ||
+      if (/tesco\s*extra|asda|sainsbury|marks\s*&?\s*spencer|m&s|ikea|b&q|costco|almac|randox|wrightbus|caterpillar|seagate|norbrook|terex|moy park|hospital|hotel|university|airport/.test(name) ||
+          /hypermarket|manufacturer|distributor|hospital/.test(type)) {
+        weight = 0.90;
+      } else if (/tesco|lidl|aldi|dunelm|boots|next|argos|currys|smyths|homebase|b&m|home bargains|supervalu|eurospar|shopping centre|retail park/.test(name) ||
+                 /supermarket|hotel/.test(type)) {
+        weight = 0.62;
+      } else if (/spar|centra|mace|vivo|maxol|bp|esso|texaco|applegreen|mcdonald|kfc|subway|greggs|nando|starbucks|costa|tim hortons|jd\s|sports direct|farmfoods|iceland/.test(name) ||
                  /restaurant|pub|bar|nightclub/.test(type)) {
-        weight = 0.46;
+        weight = 0.42;
       } else if (/takeaway|sandwich|cafe|coffee|bakery|deli|mobile/.test(name + ' ' + type)) {
-        weight = 0.18;
+        weight = 0.20;
       }
       pts.push([b.lat, b.lon, weight]);
     });
 
+    // Live fuel forecourts
     (state.data.fuel?.items || []).forEach(f => {
-      pts.push([f.lat, f.lon, 0.42]);
+      if (hasCoords(f)) pts.push([f.lat, f.lon, 0.45]);
     });
 
+    // Commercial & retail parking footprint across all 6 counties
+    (state.data.carparks?.items || []).forEach(cp => {
+      if (!hasCoords(cp)) return;
+      const spaces = Math.max(15, Number(cp.totalSpaces || 40));
+      const w = Math.min(0.68, 0.18 + (spaces / 2200) * 0.50);
+      pts.push([cp.lat, cp.lon, w]);
+    });
+
+    // Commercial/industrial CNI facilities with tight 1-ring footprint
+    const cniBizNodes = [];
     (state.data.cni?.items || []).forEach(item => {
-      if (['energy', 'finance', 'food', 'transport', 'data_centres', 'chemicals'].includes(item.sector)) {
-        pts.push([item.lat, item.lon, 0.78]);
+      if (!hasCoords(item)) return;
+      if (['energy', 'finance', 'food', 'transport', 'data_centres', 'chemicals', 'health'].includes(item.sector)) {
+        cniBizNodes.push([item.lat, item.lon, 0.78, 0.005]);
       }
     });
+    pts.push(...expandHeatNodes(cniBizNodes, n => n[2], 1));
 
+    specialHeatMeta.business.count = pts.length;
+    specialHeatMeta.business.sub = `${(hd.megaBusinesses || []).length} hubs + ${(state.data.businesses?.items || []).length} firms`;
     return pts;
   }
 
@@ -1643,11 +1963,95 @@ function buildSpecialHeatmapPoints(kind) {
 }
 
 const HEATMAP_GRADIENTS = {
-  homes: { 0.15: '#38bdf8', 0.45: '#f59e0b', 0.75: '#f97316', 1.0: '#ef4444' },
-  phones: { 0.15: '#0284c7', 0.45: '#38bdf8', 0.72: '#a855f7', 1.0: '#ec4899' },
-  wealth: { 0.15: '#065f46', 0.45: '#10b981', 0.75: '#facc15', 1.0: '#fef08a' },
-  business: { 0.15: '#6366f1', 0.45: '#f59e0b', 0.78: '#ef4444', 1.0: '#fef08a' }
+  activity: { 0.12: '#0284c7', 0.30: '#06b6d4', 0.50: '#10b981', 0.70: '#facc15', 0.86: '#f97316', 1.0: '#f43f5e' },
+  homes:    { 0.12: '#0369a1', 0.30: '#0ea5e9', 0.50: '#f59e0b', 0.72: '#f97316', 0.88: '#ef4444', 1.0: '#fef08a' },
+  phones:   { 0.12: '#1d4ed8', 0.30: '#0ea5e9', 0.50: '#8b5cf6', 0.72: '#d946ef', 0.88: '#f43f5e', 1.0: '#fdf2f8' },
+  wealth:   { 0.12: '#064e3b', 0.30: '#059669', 0.52: '#10b981', 0.72: '#84cc16', 0.88: '#facc15', 1.0: '#fef9c3' },
+  business: { 0.12: '#312e81', 0.30: '#6366f1', 0.50: '#ec4899', 0.72: '#f97316', 0.88: '#ef4444', 1.0: '#fef08a' }
 };
+
+const HEATMAP_MAX_WEIGHTS = {
+  activity: 1.5,
+  homes: 1.85,
+  phones: 2.1,
+  wealth: 1.75,
+  business: 1.9
+};
+
+function getHeatLayerOptions(kind, zoom = map.getZoom()) {
+  const z = Math.round(zoom || 9);
+  let radius = 17;
+  let blur = 15;
+  if (z <= 8) { radius = 13; blur = 12; }
+  else if (z === 9) { radius = 17; blur = 15; }
+  else if (z === 10) { radius = 21; blur = 18; }
+  else if (z === 11) { radius = 25; blur = 20; }
+  else if (z === 12) { radius = 29; blur = 23; }
+  else if (z === 13) { radius = 34; blur = 26; }
+  else {
+    radius = Math.min(54, 38 + (z - 14) * 5);
+    blur = Math.min(42, 29 + (z - 14) * 4);
+  }
+
+  return {
+    radius,
+    blur,
+    maxZoom: 16,
+    minOpacity: 0.20,
+    max: HEATMAP_MAX_WEIGHTS[kind] || 1.6,
+    gradient: HEATMAP_GRADIENTS[kind] || HEATMAP_GRADIENTS.activity
+  };
+}
+
+function updateHeatmapZoomResolution() {
+  const z = map.getZoom();
+  if (layers.heatmap && map.hasLayer(layers.heatmap) && typeof layers.heatmap.setOptions === 'function') {
+    layers.heatmap.setOptions(getHeatLayerOptions('activity', z));
+  }
+  ['homes', 'phones', 'wealth', 'business'].forEach(kind => {
+    const lyr = layers.specialHeatmaps[kind];
+    if (lyr && map.hasLayer(lyr) && typeof lyr.setOptions === 'function') {
+      lyr.setOptions(getHeatLayerOptions(kind, z));
+    }
+  });
+}
+map.on('zoomend', updateHeatmapZoomResolution);
+
+function gradientCssFromStops(stops) {
+  const entries = Object.entries(stops || {})
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([pos, col]) => `${col} ${Math.round(Number(pos) * 100)}%`);
+  return `linear-gradient(90deg, ${entries.join(', ')})`;
+}
+
+function renderHeatmapLegend() {
+  const el = document.getElementById('heatmapLegend');
+  if (!el) return;
+  const activeKinds = ['homes', 'phones', 'wealth', 'business'].filter(isSpecialHeatmapChecked);
+  if (!activeKinds.length) {
+    el.classList.add('hidden');
+    el.innerHTML = '';
+    return;
+  }
+  el.classList.remove('hidden');
+  el.innerHTML = activeKinds.map(kind => {
+    const meta = specialHeatMeta[kind] || { label: kind, count: 0, sub: '' };
+    const ramp = gradientCssFromStops(HEATMAP_GRADIENTS[kind]);
+    return `
+      <div class="hleg-item">
+        <div class="hleg-head">
+          <span class="hleg-title">${escapeHtml(meta.label)}${meta.sub ? ` <span class="hleg-sub">· ${escapeHtml(meta.sub)}</span>` : ''}</span>
+          <span class="hleg-pts mono">${meta.count.toLocaleString()} pts</span>
+        </div>
+        <div class="hleg-bar-row">
+          <span class="hleg-end">Low</span>
+          <div class="hleg-bar" style="background:${ramp};"></div>
+          <span class="hleg-end">High</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
 
 function isSpecialHeatmapChecked(kind) {
   const cb = document.querySelector(`input[data-heatmap="${kind}"]`);
@@ -1656,23 +2060,21 @@ function isSpecialHeatmapChecked(kind) {
 
 function syncHeatmapButtonBadge() {
   const btn = document.getElementById('heatmapMenuBtn');
-  if (!btn) return;
-  const anyActive = ['homes', 'phones', 'wealth', 'business'].some(isSpecialHeatmapChecked);
-  btn.classList.toggle('has-active', anyActive);
+  if (btn) {
+    const anyActive = ['homes', 'phones', 'wealth', 'business'].some(isSpecialHeatmapChecked);
+    btn.classList.toggle('has-active', anyActive);
+  }
+  renderHeatmapLegend();
 }
 
 function rebuildSpecialHeatmaps() {
+  const z = map.getZoom();
   ['homes', 'phones', 'wealth', 'business'].forEach(kind => {
     const old = layers.specialHeatmaps[kind];
     if (old && map.hasLayer(old)) map.removeLayer(old);
 
     const pts = buildSpecialHeatmapPoints(kind);
-    const layer = L.heatLayer(pts, {
-      radius: kind === 'wealth' ? 30 : (kind === 'business' ? 28 : 26),
-      blur: 22,
-      maxZoom: 13,
-      gradient: HEATMAP_GRADIENTS[kind]
-    });
+    const layer = L.heatLayer(pts, getHeatLayerOptions(kind, z));
     layers.specialHeatmaps[kind] = layer;
     if (isSpecialHeatmapChecked(kind)) layer.addTo(map);
   });
@@ -3030,6 +3432,9 @@ document.querySelectorAll('input[data-heatmap]').forEach(cb => {
     if (layer) {
       if (cb.checked) {
         if (!map.hasLayer(layer)) map.addLayer(layer);
+        if (typeof layer.setOptions === 'function') {
+          layer.setOptions(getHeatLayerOptions(kind, map.getZoom()));
+        }
       } else {
         if (map.hasLayer(layer)) map.removeLayer(layer);
       }
@@ -3481,16 +3886,14 @@ setInterval(() => {
 async function refreshAircraftLive() {
   try {
     if (state.mode === 'server') {
-      const d = await fetchJsonSafe('/api/aircraft', 'ADSB');
-      if (d) {
-        state.data.aircraft = d;
+      const d = await fetchJsonSafe('/api/aircraft', 'ADSB', 'aircraft');
+      if (applyFeedData('aircraft', 'ADSB', d)) {
         renderAircraftMarkers();
         renderKpis();
       }
     } else if (state.mode === 'static') {
       const d = await fetchAircraftDirect();
-      if (d) {
-        state.data.aircraft = d;
+      if (applyFeedData('aircraft', 'ADSB', d)) {
         renderAircraftMarkers();
         renderKpis();
       }
@@ -4383,5 +4786,6 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Initial Boot
+seedFromStaticBundle();
 unlockSplashAudio();
 runSplashSequence(false);

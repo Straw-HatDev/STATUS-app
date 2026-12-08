@@ -299,6 +299,9 @@
     <!-- Map Canvas -->
     <div id="map" aria-label="Interactive Northern Ireland live map"></div>
 
+    <!-- Compact Floating Heatmap Legend -->
+    <div class="heatmap-legend hidden" id="heatmapLegend" aria-live="polite"></div>
+
     <!-- Clean Colorful Marker Info Sheet (only shown when clicking a marker / searching) -->
     <aside class="location-sheet hidden" id="locationSheet" aria-live="polite">
       <div class="sheet-handle" id="sheetHandle" aria-hidden="true"></div>
@@ -464,6 +467,7 @@
   <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
   <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
   <script src="heatmaps-data.js"></script>
+  <script src="data/feeds/feeds-bundle.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
