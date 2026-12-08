@@ -3745,7 +3745,7 @@ function playLightningAudio() {
 
     const now = ctx.currentTime;
     const master = ctx.createGain();
-    master.gain.value = 0.85;
+    master.gain.value = 0.38;
     master.connect(ctx.destination);
 
     // Crisp double electric crack/snap
@@ -3780,8 +3780,8 @@ function playLightningAudio() {
       src.start(startTime);
     };
 
-    scheduleCrack(now, 0.72);
-    scheduleCrack(now + 0.21, 0.95);
+    scheduleCrack(now, 0.95);
+    scheduleCrack(now + 0.07, 0.7);
 
     // Rolling brown-noise thunder rumble
     const thLen = Math.floor(ctx.sampleRate * 2.1);
@@ -3804,10 +3804,9 @@ function playLightningAudio() {
 
     const thGain = ctx.createGain();
     thGain.gain.setValueAtTime(0.001, now);
-    thGain.gain.linearRampToValueAtTime(0.62, now + 0.04);
-    thGain.gain.linearRampToValueAtTime(0.24, now + 0.19);
-    thGain.gain.linearRampToValueAtTime(0.95, now + 0.24);
-    thGain.gain.exponentialRampToValueAtTime(0.001, now + 2.05);
+    thGain.gain.linearRampToValueAtTime(0.95, now + 0.02);
+    thGain.gain.linearRampToValueAtTime(0.5, now + 0.35);
+    thGain.gain.exponentialRampToValueAtTime(0.001, now + 1.4);
 
     thSrc.connect(lp);
     lp.connect(thGain);
@@ -3817,18 +3816,18 @@ function playLightningAudio() {
     // Sub-bass impact thump
     const osc = ctx.createOscillator();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(105, now + 0.20);
-    osc.frequency.exponentialRampToValueAtTime(34, now + 0.65);
+    osc.frequency.setValueAtTime(105, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.45);
 
     const subGain = ctx.createGain();
     subGain.gain.setValueAtTime(0.001, now);
-    subGain.gain.linearRampToValueAtTime(0.55, now + 0.21);
-    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.68);
+    subGain.gain.linearRampToValueAtTime(0.55, now + 0.01);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
 
     osc.connect(subGain);
     subGain.connect(master);
-    osc.start(now + 0.19);
-    osc.stop(now + 0.72);
+    osc.start(now);
+    osc.stop(now + 0.55);
   } catch {}
 }
 
@@ -4173,12 +4172,12 @@ function runSplashSequence(isReplay = false) {
     } else if (elapsed <= 4000) {
       if (!strikeTriggered) {
         strikeTriggered = true;
+        playLightningAudio();
         updateSpinCounter(13);
         loader.classList.remove('strike-active');
         void loader.offsetWidth;
         loader.classList.add('strike-active');
         if (statusEl) statusEl.textContent = 'HIGH-VOLTAGE OVERDRIVE';
-        playLightningAudio();
         triggerLightningVibration();
       }
 
